@@ -1,0 +1,15 @@
+# CODEOWNERS for cursor-to-codex
+# Docs: https://docs.github.com/articles/about-code-owners
+# Order matters: the last matching pattern wins.
+
+# Default owner for everything in the repo.
+*                       @sumitpatil04
+
+# Plugin manifest, skill, and migration scripts.
+/plugins/               @sumitpatil04
+
+# Tests.
+/tests/                 @sumitpatil04
+
+# CI / repo meta.
+/.github/               @sumitpatil04
