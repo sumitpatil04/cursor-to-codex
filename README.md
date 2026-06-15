@@ -12,6 +12,8 @@ artifacts — in one shot, idempotently, with zero third-party dependencies.
 | `.cursor/commands/*.md` | `.agents/skills/<name>/` (one-file, `$name`) |
 | `.cursor/mcp.json` | `.codex/config.toml` `[mcp_servers.*]` |
 | `.cursor/hooks.json` (+ `hooks/`) | `.codex/hooks.json` (+ `.codex/hooks/`) |
+| inline MCP secrets (literal bearer / `*_TOKEN` / `API_KEY`) | `~/.codex/.env` placeholder + env-var reference |
+| project trust | `~/.codex/config.toml` `[projects."<repo>"] trust_level = "trusted"` |
 
 Full mapping with statuses and edge cases:
 [`plugins/cursor-to-codex/skills/cursor-to-codex/references/differences.md`](plugins/cursor-to-codex/skills/cursor-to-codex/references/differences.md).
@@ -27,6 +29,11 @@ Full mapping with statuses and edge cases:
   `.codexignore`; it restricts context via `.gitignore` + the sandbox). The tool
   detects them and reports them under `## MANUAL MIGRATION REQUIRED` instead of
   converting them — it never writes an unsupported target.
+- **Slash-command router rules** — `.mdc` rules that only route `/x` to a skill
+  file are skipped (Codex skills self-route by `description`).
+- **Secret values** — only secret env-var *names* are relocated (as
+  `__SET_ME__` placeholders in `~/.codex/.env`); the literal values are never
+  written to another file. Paste the real value in yourself.
 
 ## Why it's safe
 
@@ -86,8 +93,8 @@ cursor-to-codex/
       scripts/
         cursor-to-codex.py                  # entry shim
         cli.py                              # argparse + orchestration
-        migrate/{instructions,rules,skills,commands,mcp,hooks,notices}.py
-        utils/{frontmatter,toml_writer,paths,report,validate}.py
+        migrate/{instructions,rules,skills,commands,mcp,hooks,notices,trust}.py
+        utils/{frontmatter,toml_writer,paths,report,validate,envfile}.py
   tests/test_cursor_to_codex.py
 ```
 

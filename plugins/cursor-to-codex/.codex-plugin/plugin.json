@@ -1,6 +1,6 @@
 {
   "name": "cursor-to-codex",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Migrate Cursor configuration (rules, skills, commands, MCP, hooks) into Codex artifacts (AGENTS.md, .codex/config.toml, .agents/skills, .codex/hooks.json).",
   "author": {
     "name": "cursor-to-codex contributors"

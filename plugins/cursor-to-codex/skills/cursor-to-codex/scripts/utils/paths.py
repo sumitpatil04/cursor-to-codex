@@ -16,10 +16,25 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-MANAGED_BEGIN = "# >>> cursor-to-codex managed (do not edit inside) >>>"
-MANAGED_END = "# <<< cursor-to-codex managed <<<"
+_BEGIN_PREFIX = "# >>> cursor-to-codex managed"
+_END_PREFIX = "# <<< cursor-to-codex managed"
+MANAGED_BEGIN = f"{_BEGIN_PREFIX} (do not edit inside) >>>"
+MANAGED_END = f"{_END_PREFIX} <<<"
 REPORT_NAME = "cursor-to-codex-report.txt"
 HOOKS_SENTINEL = "_cursor_to_codex"
+# Codex truncates AGENTS.md at project_doc_max_bytes (default 32 KiB).
+AGENTS_MD_MAX_BYTES = 32 * 1024
+
+
+def managed_markers(region: str = "") -> tuple[str, str]:
+    """Return (begin, end) markers for a managed region.
+
+    ``region=""`` yields the original unlabeled markers (so already-migrated
+    files stay idempotent); a non-empty region embeds a label so multiple
+    independent blocks can coexist in one file (e.g. MCP + projects trust).
+    """
+    label = f" {region}" if region else ""
+    return f"{_BEGIN_PREFIX}{label} (do not edit inside) >>>", f"{_END_PREFIX}{label} <<<"
 
 
 @dataclass(frozen=True)
@@ -88,17 +103,19 @@ def global_scope(home: Path) -> Scope:
     )
 
 
-def upsert_managed_region(existing: str, payload: str) -> str:
-    """Insert or replace the cursor-to-codex managed region in a text file.
+def upsert_managed_region(existing: str, payload: str, region: str = "") -> str:
+    """Insert or replace a cursor-to-codex managed region in a text file.
 
-    Content outside the managed markers (including user comments) is preserved
-    verbatim, making repeated runs idempotent.
+    Content outside the managed markers (including user comments and other
+    cursor-to-codex regions) is preserved verbatim, making repeated runs
+    idempotent. ``region`` selects which labeled block to update.
     """
-    block = f"{MANAGED_BEGIN}\n{payload.rstrip(chr(10))}\n{MANAGED_END}\n"
-    begin = existing.find(MANAGED_BEGIN)
-    end = existing.find(MANAGED_END)
+    begin_marker, end_marker = managed_markers(region)
+    block = f"{begin_marker}\n{payload.rstrip(chr(10))}\n{end_marker}\n"
+    begin = existing.find(begin_marker)
+    end = existing.find(end_marker)
     if begin != -1 and end != -1 and end > begin:
-        end_full = end + len(MANAGED_END)
+        end_full = end + len(end_marker)
         # Swallow a single trailing newline after the end marker.
         if end_full < len(existing) and existing[end_full] == "\n":
             end_full += 1
@@ -110,13 +127,42 @@ def upsert_managed_region(existing: str, payload: str) -> str:
     return existing + block
 
 
-def outside_managed(text: str) -> str:
-    """Return file text with the cursor-to-codex managed region removed."""
-    begin = text.find(MANAGED_BEGIN)
-    end = text.find(MANAGED_END)
-    if begin != -1 and end != -1 and end > begin:
-        return text[:begin] + text[end + len(MANAGED_END):]
-    return text
+def outside_managed(text: str, region: str | None = None) -> str:
+    """Return file text with cursor-to-codex managed region(s) removed.
+
+    ``region=None`` strips ALL cursor-to-codex regions (labeled or not) so the
+    existing-server scan never re-reads our own output; a specific ``region``
+    strips only that block.
+    """
+    if region is not None:
+        begin_marker, end_marker = managed_markers(region)
+        begin = text.find(begin_marker)
+        end = text.find(end_marker)
+        if begin != -1 and end != -1 and end > begin:
+            return text[:begin] + text[end + len(end_marker):]
+        return text
+    result = text
+    while True:
+        begin = result.find(_BEGIN_PREFIX)
+        if begin == -1:
+            break
+        end = result.find(_END_PREFIX, begin)
+        if end == -1:
+            break
+        end_line = result.find("\n", end)
+        end_full = len(result) if end_line == -1 else end_line + 1
+        result = result[:begin] + result[end_full:]
+    return result
+
+
+def managed_region_body(text: str, region: str = "") -> str:
+    """Return the content between a region's markers (empty if absent)."""
+    begin_marker, end_marker = managed_markers(region)
+    begin = text.find(begin_marker)
+    end = text.find(end_marker)
+    if begin == -1 or end == -1 or end <= begin:
+        return ""
+    return text[begin + len(begin_marker):end]
 
 
 def custom_scope(source: Path, target: Path) -> Scope:

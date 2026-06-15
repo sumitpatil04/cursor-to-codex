@@ -7,7 +7,7 @@ managed region and never overwrite user content.
 
 from __future__ import annotations
 
-from utils import frontmatter
+from utils import frontmatter, paths
 from utils.report import ADDED, CHECK
 
 from migrate import MigrationContext
@@ -51,11 +51,33 @@ def run(ctx: MigrationContext, rs: RuleSet) -> None:
                            "glob not directory-scoped -> inlined into root AGENTS.md. Review scope.")
 
     if root_sections:
-        ctx.write_managed(ctx.scope.agents_md, "\n\n".join(root_sections))
+        payload = "\n\n".join(root_sections)
+        ctx.write_managed(ctx.scope.agents_md, payload)
         ctx.report.add(ctx.scope.name, ADDED, "Instructions", "AGENTS.md",
                        "Managed block written; AGENTS.md is shared with Cursor and "
                        "content outside the block is preserved.")
+        _size_guard(ctx, payload)
 
     for d, sections in nested.items():
         target = ctx.scope.base_dir / d / "AGENTS.md"
         ctx.write_managed(target, "\n\n".join(sections))
+
+
+def _size_guard(ctx: MigrationContext, payload: str) -> None:
+    """Warn when the resulting AGENTS.md exceeds Codex's project_doc_max_bytes."""
+    target = ctx.scope.agents_md
+    existing = ""
+    if target.is_file():
+        try:
+            existing = target.read_text(encoding="utf-8")
+        except OSError:
+            existing = ""
+    merged = paths.upsert_managed_region(existing, payload)
+    if len(merged.encode("utf-8")) <= paths.AGENTS_MD_MAX_BYTES:
+        return
+    ctx.report.add(ctx.scope.name, CHECK, "Instructions", "AGENTS.md",
+                   "Exceeds Codex project_doc_max_bytes (32 KiB); will be truncated.")
+    ctx.report.manual(
+        "AGENTS.md exceeds Codex project_doc_max_bytes (32 KiB) and will be truncated; "
+        "split into nested AGENTS.md files or raise project_doc_max_bytes in config.toml."
+    )

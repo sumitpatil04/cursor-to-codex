@@ -13,7 +13,7 @@ import re
 import tomllib
 from typing import Any
 
-from utils import paths
+from utils import envfile, paths
 from utils.report import ADDED, CHECK, NOT_ADDED
 from utils.toml_writer import render_mcp_server
 
@@ -22,6 +22,13 @@ from migrate import MigrationContext
 _VAR_ONLY = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 _BEARER = re.compile(r"^Bearer\s+\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 _VAR_ANY = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_SECRET_KEY = re.compile(r"(?i)(token|secret|key|password|passwd|auth|credential|api[_-]?key)")
+_NON_SLUG = re.compile(r"[^A-Za-z0-9]+")
+
+
+def _token_env_var(name: str) -> str:
+    slug = _NON_SLUG.sub("_", name).strip("_").upper() or "SERVER"
+    return f"{slug}_TOKEN"
 
 
 def run(ctx: MigrationContext) -> None:
@@ -40,6 +47,7 @@ def run(ctx: MigrationContext) -> None:
 
     existing = _existing_server_names(ctx)
     blocks: list[str] = []
+    secrets: set[str] = set()
     for name in sorted(servers):
         cfg = servers[name]
         if not isinstance(cfg, dict):
@@ -48,7 +56,7 @@ def run(ctx: MigrationContext) -> None:
             ctx.report.add(ctx.scope.name, CHECK, "MCP", name,
                            "Already present in config.toml outside managed block; left untouched.")
             continue
-        table, status, notes = _convert_server(ctx, name, cfg)
+        table, status, notes = _convert_server(ctx, name, cfg, secrets)
         if table is None:
             ctx.report.add(ctx.scope.name, status, "MCP", name, notes)
             continue
@@ -57,6 +65,29 @@ def run(ctx: MigrationContext) -> None:
 
     if blocks:
         ctx.write_managed(ctx.scope.config_toml, "\n\n".join(blocks))
+    if secrets:
+        _relocate_secrets(ctx, sorted(secrets))
+
+
+def _relocate_secrets(ctx: MigrationContext, keys: list[str]) -> None:
+    env_path = ctx.user_codex_dir / ".env"
+    existing = ""
+    if env_path.is_file():
+        try:
+            existing = env_path.read_text(encoding="utf-8")
+        except OSError:
+            existing = ""
+    merged, added = envfile.merge_env(existing, keys)
+    if added:
+        ctx.write_text(env_path, merged)
+    for key in keys:
+        ctx.report.add(ctx.scope.name, CHECK, "Secret", key,
+                       "Relocated out of config.toml to ~/.codex/.env (placeholder only).")
+        ctx.report.manual(
+            f"Secret {key} relocated out of config.toml - paste the real value into "
+            "~/.codex/.env and ensure it is exported into Codex's environment "
+            "(bearer_token_env_var / env_vars are read from the process env)."
+        )
 
 
 def _existing_server_names(ctx: MigrationContext) -> set[str]:
@@ -71,7 +102,7 @@ def _existing_server_names(ctx: MigrationContext) -> set[str]:
     return set(servers) if isinstance(servers, dict) else set()
 
 
-def _convert_server(ctx: MigrationContext, name: str, cfg: dict[str, Any]):
+def _convert_server(ctx: MigrationContext, name: str, cfg: dict[str, Any], secrets: set[str]):
     server_type = str(cfg.get("type", "")).lower()
     is_http = server_type in ("http", "streamable-http", "streamable_http") or (
         "url" in cfg and "command" not in cfg and server_type != "sse"
@@ -80,13 +111,13 @@ def _convert_server(ctx: MigrationContext, name: str, cfg: dict[str, Any]):
         return None, NOT_ADDED, "SSE transport has no Codex equivalent. Re-create as streamable HTTP."
 
     if is_http:
-        return _convert_http(name, cfg)
+        return _convert_http(name, cfg, secrets)
     if "command" in cfg:
-        return _convert_stdio(name, cfg)
+        return _convert_stdio(name, cfg, secrets)
     return None, NOT_ADDED, "Unrecognized server shape (no command or url)."
 
 
-def _convert_stdio(name: str, cfg: dict[str, Any]):
+def _convert_stdio(name: str, cfg: dict[str, Any], secrets: set[str]):
     table: dict[str, Any] = {"command": cfg["command"]}
     notes: list[str] = []
     status = ADDED
@@ -110,6 +141,11 @@ def _convert_stdio(name: str, cfg: dict[str, Any]):
                 literal_env[key] = value
                 notes.append(f"env '{key}' contains ${{VAR}} interpolation Codex won't expand.")
                 status = CHECK
+            elif _SECRET_KEY.search(key):
+                # Literal secret value: drop it, reference the name from env instead.
+                env_vars.append(key)
+                secrets.add(key)
+                status = CHECK
             else:
                 literal_env[key] = value
     if literal_env:
@@ -126,7 +162,7 @@ def _convert_stdio(name: str, cfg: dict[str, Any]):
     return table, status, note
 
 
-def _convert_http(name: str, cfg: dict[str, Any]):
+def _convert_http(name: str, cfg: dict[str, Any], secrets: set[str]):
     table: dict[str, Any] = {"url": cfg["url"]}
     notes: list[str] = []
     status = ADDED
@@ -141,6 +177,11 @@ def _convert_http(name: str, cfg: dict[str, Any]):
             var_only = _VAR_ONLY.match(value)
             if key.lower() == "authorization" and bearer:
                 table["bearer_token_env_var"] = bearer.group(1)
+            elif key.lower() == "authorization" and value.startswith("Bearer ") and not var_only:
+                # Literal bearer token: relocate to an env var, never inline it.
+                token_var = _token_env_var(name)
+                table["bearer_token_env_var"] = token_var
+                secrets.add(token_var)
             elif var_only:
                 env_http_headers[key] = var_only.group(1)
             else:

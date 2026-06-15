@@ -34,16 +34,22 @@ are skills, so Cursor commands become one-file skills.
 | `.mdc` `globs` (not dir-scoped, e.g. `**/*.md`) | root `AGENTS.md` (inlined) | `Check before using` | Inlined with an "Applies to files matching: …" preamble; Codex won't auto-scope by extension. |
 | `.mdc` agent-requested (`description`, no globs/always) | `.agents/skills/<name>/SKILL.md` | `Check before using` | `description` drives implicit invocation. |
 | `.mdc` manual (`@`-referenced) | `.agents/skills/<name>/SKILL.md` | `Check before using` | Invoke explicitly with `$name`. |
+| `.mdc` slash-command router (e.g. "when the user's message starts with `/x`, read the skill file …") | — | `Not Added` | Codex skills self-route by `description`; the router adds nothing. Skipped regardless of frontmatter kind. |
 
 A glob is "directory-scoped" when it has a leading path with no wildcards before
 the first `*`/`?`/`[`/`{` (e.g. `src/**/*.ts` -> `src/`). `*.ts` and `**/*.ts`
 are not directory-scoped.
 
+If the resulting root `AGENTS.md` exceeds Codex's `project_doc_max_bytes`
+(default 32 KiB) it is flagged `Check before using` — Codex truncates it, so
+split into nested `AGENTS.md` files or raise `project_doc_max_bytes` in
+`config.toml`.
+
 ## Skills
 
 | Cursor source | Codex target | Status | Notes |
 | --- | --- | --- | --- |
-| `.cursor/skills/<name>/SKILL.md` (+ `scripts/`, `references/`, `assets/`) | `.agents/skills/<name>/` | `Added` | Whole directory copied; binary support files preserved. |
+| `.cursor/skills/<name>/SKILL.md` (+ `scripts/`, `references/`, `assets/`) | `.agents/skills/<name>/` | `Added` | Whole directory copied; binary support files preserved. `SKILL.md` frontmatter trimmed to `name` + `description` (Codex ignores `version`/`tags`/`author`/…). |
 | `disable-model-invocation: true` | `.agents/skills/<name>/agents/openai.yaml` | `Check before using` | Mapped to `policy.allow_implicit_invocation: false`; `$name` still works. |
 
 Symlinked `.cursor/skills` / `.cursor/rules` are resolved so rules are not
@@ -71,6 +77,8 @@ skipped and reported.
 | `env` value with embedded `${VAR}` | kept literal in `env` | `Check before using` | Codex does not expand `${VAR}` inside `env` values. |
 | `type: "http"` + `url` | `url` (streamable HTTP) | `Check before using` | Confirm the endpoint is streamable HTTP, not SSE. |
 | header `Authorization: "Bearer ${VAR}"` | `bearer_token_env_var = "VAR"` | `Added` | |
+| header `Authorization: "Bearer <literal>"` | `bearer_token_env_var = "<SERVER>_TOKEN"` + `~/.codex/.env` placeholder | `Check before using` | Literal token relocated out of `config.toml`; paste the real value into `~/.codex/.env`. Never written to disk by the tool. |
+| `env` literal value with a secret-looking key (`*token*`, `*secret*`, `*key*`, `*password*`, `*auth*`, `*credential*`, `api_key`) | `env_vars = ["KEY"]` + `~/.codex/.env` placeholder | `Check before using` | Value dropped from `config.toml`; KEY referenced from the environment. Non-secret literals (e.g. `AWS_REGION`) stay inline. |
 | header value `${VAR}` | `[mcp_servers.X.env_http_headers]` | `Added` | Value pulled from the environment. |
 | header static value | `[mcp_servers.X.http_headers]` | `Added` | |
 | `type: "sse"` | — | `Not Added` | Codex has no SSE transport; re-create as streamable HTTP. |
@@ -102,6 +110,25 @@ If a non-managed `.codex/hooks.json` already exists, the migration writes
 clobbered) and flags it for manual merge. Re-runs detect the
 `_cursor_to_codex` sentinel and regenerate in place.
 
+## Project trust (`~/.codex/config.toml`)
+
+Codex ignores a repo's `.codex/config.toml`, hooks, and rules until the repo is
+trusted. For the **project** scope, the migration adds the repo to a managed
+`projects` region in `~/.codex/config.toml`.
+
+| Action | Target | Status | Notes |
+| --- | --- | --- | --- |
+| Trust the migrated repo | `~/.codex/config.toml` `[projects."<abs>"] trust_level = "trusted"` | `Added` | Stored in a labeled managed region; entries accumulate across repos. Manual trust entries outside the region are preserved. Global/custom scopes have no single repo path, so trust is project-only. |
+
+## Relocated secrets (`~/.codex/.env`)
+
+Secrets discovered while converting MCP servers (literal bearer tokens,
+secret-named env values) are relocated: only the env-var **name** is written as a
+`KEY=__SET_ME__` placeholder (append-only — an existing value you already pasted
+is never overwritten). The real value is never written to disk by the tool. Paste
+it into `~/.codex/.env` and ensure it is exported into Codex's process
+environment (`bearer_token_env_var` / `env_vars` are read from the environment).
+
 ## Settings & ignore files
 
 Cursor is a VS Code fork, so most of its "settings" configure the *editor*, not
@@ -130,3 +157,7 @@ fabricated).
 - **Ignore files & `environment.json`** — Codex cannot consume `.cursorignore`,
   `.cursorindexingignore`, or `.cursor/environment.json`; they are detected and
   reported under "MANUAL MIGRATION REQUIRED" rather than converted.
+- **Slash-command router rules** — rules that only route `/x` to a skill file are
+  skipped; Codex skills self-route by `description`.
+- **Secret values** — only secret env-var *names* are relocated (as `__SET_ME__`
+  placeholders); the literal values are never written to another on-disk file.

@@ -11,7 +11,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from migrate import MigrationContext, commands, hooks, instructions, mcp, notices, rules, skills
+from migrate import MigrationContext, commands, hooks, instructions, mcp, notices, rules, skills, trust
 from utils import paths
 from utils.report import Report
 from utils.validate import validate_scope
@@ -31,6 +31,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="Show what would change; write nothing.")
     p.add_argument("--validate-target", action="store_true",
                    help="Validate migrated Codex artifacts after running.")
+    p.add_argument("--user-codex-dir", default=None,
+                   help="Advanced/testing: override the ~/.codex dir used for project "
+                        "trust entries and relocated secrets.")
     return p
 
 
@@ -56,6 +59,7 @@ def migrate_scope(ctx: MigrationContext) -> None:
     mcp.run(ctx)
     hooks.run(ctx)
     notices.run(ctx)
+    trust.run(ctx)
 
 
 def scan(scope: paths.Scope) -> None:
@@ -68,6 +72,7 @@ def scan(scope: paths.Scope) -> None:
     print(f"  rules (glob):      {len(rs.glob)}")
     print(f"  rules (agent):     {len(rs.agent)}")
     print(f"  rules (manual):    {len(rs.manual)}")
+    print(f"  rules (router):    {len(rs.router)} (skipped)")
     print(f"  skills:            {_count_dirs(cd / 'skills', 'SKILL.md')}")
     print(f"  commands:          {_count_files(cd / 'commands', '*.md')}")
     print(f"  mcp.json:          {'yes' if (cd / 'mcp.json').is_file() else 'no'}")
@@ -75,6 +80,8 @@ def scan(scope: paths.Scope) -> None:
     print(f"  .cursorignore:     {'yes (report-only)' if scope.cursorignore.is_file() else 'no'}")
     print(f"  .cursorindexingignore: {'yes (report-only)' if scope.cursorindexingignore.is_file() else 'no'}")
     print(f"  environment.json:  {'yes (report-only)' if scope.environment_json.is_file() else 'no'}")
+    if scope.name == "project":
+        print(f"  trust (project):   {scope.base_dir.resolve()}")
 
 
 def _count_files(directory: Path, pattern: str) -> int:
@@ -108,9 +115,10 @@ def main(argv: list[str] | None = None) -> int:
             scan(scope)
         return 0
 
+    user_codex_dir = Path(args.user_codex_dir) if args.user_codex_dir else Path.home() / ".codex"
     report = Report()
     for scope in scopes:
-        ctx = MigrationContext(scope, report, dry_run=args.dry_run)
+        ctx = MigrationContext(scope, report, dry_run=args.dry_run, user_codex_dir=user_codex_dir)
         migrate_scope(ctx)
         if not args.dry_run and report.scope_rows(scope.name):
             ctx.write_text(scope.report_path, report.render_report_text([scope.name]))

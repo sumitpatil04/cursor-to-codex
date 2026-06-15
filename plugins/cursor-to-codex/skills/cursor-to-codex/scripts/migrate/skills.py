@@ -78,11 +78,22 @@ def run(ctx: MigrationContext) -> None:
 def _migrate_skill_dir(ctx: MigrationContext, name: str, src: Path) -> None:
     slug = slugify(name)
     dst = ctx.scope.skills_dir / slug
-    ctx.copy_tree(src, dst)
+    # SKILL.md is handled separately so trimming stays idempotent (copy_tree
+    # would otherwise re-write the untrimmed source on every run).
+    ctx.copy_tree(src, dst, skip_names={"SKILL.md"})
 
-    meta, _ = frontmatter.split_frontmatter((src / "SKILL.md").read_text(encoding="utf-8"))
+    meta, body = frontmatter.split_frontmatter((src / "SKILL.md").read_text(encoding="utf-8"))
     notes = "Copied skill directory (instructions + support files)."
     status = ADDED
+    if meta:
+        # Codex skills only read name + description; drop version/tags/author/etc.
+        ctx.write_text(
+            dst / "SKILL.md",
+            render_skill_md(str(meta.get("name") or slug), str(meta.get("description") or ""), body),
+        )
+        notes = "Copied; frontmatter trimmed to name+description."
+    else:
+        ctx.copy_file(src / "SKILL.md", dst / "SKILL.md")
     if frontmatter.is_truthy(meta.get("disable-model-invocation")):
         ctx.write_text(
             dst / "agents" / "openai.yaml",

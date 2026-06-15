@@ -35,12 +35,28 @@ scope (`./`) and the global scope (`~/`) when each has Cursor config:
    files copied; `disable-model-invocation` -> `allow_implicit_invocation: false`).
 4. **Commands** — `.cursor/commands/*.md` -> one-file skills (`$name`).
 5. **MCP** — `.cursor/mcp.json` -> `.codex/config.toml` `[mcp_servers.*]`.
+   Inline secrets (a literal `Authorization: Bearer <token>` header, or an env
+   value whose key looks secret like `*_TOKEN` / `API_KEY`) are **relocated**:
+   the value is dropped from `config.toml`, a `bearer_token_env_var` / `env_vars`
+   reference is written instead, and a `KEY=__SET_ME__` placeholder (never the
+   real value) is appended to `~/.codex/.env`.
 6. **Hooks** — `.cursor/hooks.json` -> `.codex/hooks.json` (scripts copied).
 7. **Notices** — detect surfaces Codex cannot consume (`.cursorignore`,
    `.cursorindexingignore`, `.cursor/environment.json`) and report them as
    `Not Added` with a manual note. No Codex file is written for these, and no
    `.codexignore` is fabricated. Cursor editor/app settings are intentionally
    not migrated (Codex is an agent, not an editor).
+8. **Trust** (project scope only) — add the repo to a managed `projects` region
+   in `~/.codex/config.toml` (`trust_level = "trusted"`). Codex ignores a repo's
+   `.codex/config.toml`, hooks, and rules until it is trusted. Entries accumulate
+   across repos; manual trust entries outside the managed region are preserved.
+
+Slash-command **router** rules (those that only do "when the user's message
+starts with `/x`, read the skill file …") are skipped — Codex skills self-route
+by description, so the router adds nothing. Copied skill `SKILL.md` frontmatter
+is trimmed to `name` + `description` (Codex ignores the rest). If the root
+`AGENTS.md` exceeds Codex's `project_doc_max_bytes` (32 KiB) it is flagged
+`Check before using`.
 
 ## Commands
 
@@ -86,8 +102,10 @@ After a run, present the per-scope status table exactly as the CLI prints it:
 - `Check before using` — migrated but semantics differ (globs, hooks, HTTP MCP,
   disabled implicit invocation); a human must verify.
 - `Not Added` — no Codex equivalent (SSE MCP, `beforeReadFile` hooks, ignore
-  files, `environment.json`, Cursor editor/app settings); re-create manually if
-  needed.
+  files, `environment.json`, Cursor editor/app settings, slash-command router
+  rules); re-create manually if needed.
+- Relocated secrets appear as `Check before using` `Secret` rows; paste the real
+  value into `~/.codex/.env` and ensure it is exported into Codex's environment.
 
 The same content is written to `.codex/cursor-to-codex-report.txt`.
 

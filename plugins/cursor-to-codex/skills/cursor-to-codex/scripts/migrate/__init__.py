@@ -18,6 +18,9 @@ class MigrationContext:
     dry_run: bool = False
     planned: list[Path] = field(default_factory=list)
     changed: list[Path] = field(default_factory=list)
+    # User-global ~/.codex dir; overridable in tests so trust/secret writes
+    # never touch the real home directory.
+    user_codex_dir: Path = field(default_factory=lambda: Path.home() / ".codex")
 
     # --- file IO helpers -------------------------------------------------
     def write_text(self, path: Path, content: str) -> bool:
@@ -35,14 +38,14 @@ class MigrationContext:
             path.write_text(content, encoding="utf-8")
         return True
 
-    def write_managed(self, path: Path, payload: str) -> bool:
+    def write_managed(self, path: Path, payload: str, region: str = "") -> bool:
         existing = ""
         if path.is_file():
             try:
                 existing = path.read_text(encoding="utf-8")
             except OSError:
                 existing = ""
-        return self.write_text(path, paths.upsert_managed_region(existing, payload))
+        return self.write_text(path, paths.upsert_managed_region(existing, payload, region))
 
     def copy_file(self, src: Path, dst: Path) -> bool:
         """Copy a (possibly binary) file unless byte-identical."""
