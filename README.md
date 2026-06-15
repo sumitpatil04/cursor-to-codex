@@ -64,6 +64,7 @@ directory and ask in plain language — the skill triggers automatically:
 - **"Migrate my Cursor configuration to Codex."**
 - **"Preview the Cursor → Codex migration for this repo."** (dry run, writes nothing)
 - **"Migrate every Cursor repo under `~/code` to Codex."** (multi-repo via `--scan-root`)
+- **"Migrate every Cursor project on my machine."** (machine-wide via `--scan-machine`; preview with `--scan-only`/`--dry-run` first)
 - **"Migrate this repo and index my Cursor chat history."** (`--with-history`)
 
 For multiple repos, the migrator also flags MCP servers defined in more than one

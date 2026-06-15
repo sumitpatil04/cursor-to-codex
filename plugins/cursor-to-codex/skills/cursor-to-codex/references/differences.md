@@ -129,12 +129,22 @@ is never overwritten). The real value is never written to disk by the tool. Past
 it into `~/.codex/.env` and ensure it is exported into Codex's process
 environment (`bearer_token_env_var` / `env_vars` are read from the environment).
 
-## Multiple repositories (`--scan-root`)
+## Multiple repositories (`--scan-root` / `--scan-machine`)
 
 `--scan-root <dir>` discovers every directory beneath `<dir>` (bounded by
 `--max-depth`, default 4) that contains a `.cursor/` directory or `.cursorrules`
-file, and migrates each as its own project scope. Dependency/VCS/build folders
-(`node_modules`, `.git`, `dist`, …) and hidden directories are not traversed.
+file, and migrates each as its own project scope. `--scan-machine` does the same
+across the user's whole home directory (default depth 5, with heavy non-code
+dirs like `Library`/`Applications` additionally skipped, and `~` itself left to
+the global scope). Dependency/VCS/build folders (`node_modules`, `.git`,
+`dist`, …) and hidden directories are not traversed.
+
+Discovery is a filesystem scan (single `os.scandir` pass per directory for
+speed) — it deliberately does **not** use Cursor's `~/.cursor/projects/`
+registry, because those folder names collapse `/` and existing `-` into the
+same separator and cannot be decoded back to real paths, and they include
+stale/deleted workspaces. Because machine-wide migration writes into every repo
+found, preview with `--scan-only` then `--dry-run` before the real run.
 
 During a multi-repo run the migrator records every source MCP server and, after
 all repos are processed, reports duplicates:

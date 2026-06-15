@@ -9,6 +9,7 @@ and deterministic.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 # Directories that never contain a migratable repo root worth descending into.
@@ -19,39 +20,69 @@ _SKIP_DIRS = frozenset({
     ".ruff_cache", ".pytest_cache", "coverage", ".terraform",
 })
 
+# Extra heavy, non-code dirs to skip when scanning a whole home directory.
+MACHINE_SKIP_DIRS = frozenset({
+    "Library", "Applications", "Music", "Movies", "Pictures", "Public",
+    ".Trash", ".cursor", ".codex", ".npm", ".cargo", ".rustup", ".gem",
+    ".m2", ".cocoapods", "go",
+})
+
 
 def is_project_root(directory: Path) -> bool:
     """True when a directory holds Cursor configuration worth migrating."""
     return (directory / ".cursor").is_dir() or (directory / ".cursorrules").is_file()
 
 
-def find_project_roots(root: Path, max_depth: int = 4) -> list[Path]:
+def find_project_roots(
+    root: Path,
+    max_depth: int = 4,
+    extra_skip: frozenset[str] = frozenset(),
+) -> list[Path]:
     """Return every Cursor-configured directory under ``root`` (deduped, sorted).
 
     Descends up to ``max_depth`` levels below ``root`` (``root`` itself is
-    depth 0). Hidden directories and known build/VCS folders are not traversed.
-    A found root is still traversed so monorepo subpackages with their own
-    ``.cursorrules`` are also discovered.
+    depth 0). Hidden directories, known build/VCS folders, and any name in
+    ``extra_skip`` are not traversed. A found root is still traversed so
+    monorepo subpackages with their own ``.cursorrules`` are also discovered.
     """
     root = root.resolve()
+    skip = _SKIP_DIRS | extra_skip
     found: set[Path] = set()
 
-    def walk(directory: Path, depth: int) -> None:
-        if is_project_root(directory):
-            found.add(directory)
-        if depth >= max_depth:
-            return
+    def walk(path_str: str, depth: int) -> None:
+        # One scandir pass per directory detects Cursor config AND collects
+        # traversable subdirs, avoiding the extra stat() calls that make a
+        # machine-wide scan slow on cloud-synced home directories.
+        has_cursor = False
+        subdirs: list[str] = []
         try:
-            children = sorted(directory.iterdir())
+            with os.scandir(path_str) as entries:
+                for entry in entries:
+                    name = entry.name
+                    if name == ".cursorrules":
+                        has_cursor = True
+                        continue
+                    try:
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if not is_dir:
+                        continue
+                    if name == ".cursor":
+                        has_cursor = True
+                        continue
+                    if name in skip or name.startswith("."):
+                        continue
+                    subdirs.append(entry.path)
         except OSError:
             return
-        for child in children:
-            if not child.is_dir() or child.is_symlink():
-                continue
-            if child.name in _SKIP_DIRS or child.name.startswith("."):
-                continue
-            walk(child, depth + 1)
+        if has_cursor:
+            found.add(Path(path_str))
+        if depth >= max_depth:
+            return
+        for sub in subdirs:
+            walk(sub, depth + 1)
 
     if root.is_dir():
-        walk(root, 0)
+        walk(str(root), 0)
     return sorted(found)

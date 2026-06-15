@@ -443,6 +443,14 @@ class Discovery(unittest.TestCase):
             discovery.find_project_roots(self.root, max_depth=3),
         )
 
+    def test_extra_skip_excludes_named_dirs(self) -> None:
+        _write(self.root / "code" / "app" / ".cursorrules", "x\n")
+        _write(self.root / "Library" / "junk" / ".cursorrules", "noise\n")
+        roots = discovery.find_project_roots(
+            self.root, extra_skip=frozenset({"Library"}))
+        self.assertIn((self.root / "code" / "app").resolve(), roots)
+        self.assertNotIn((self.root / "Library" / "junk").resolve(), roots)
+
 
 class HistoryIndex(unittest.TestCase):
     def setUp(self) -> None:

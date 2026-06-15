@@ -1,7 +1,7 @@
 {
   "name": "cursor-to-codex",
-  "version": "0.3.0",
-  "description": "Migrate Cursor configuration (rules, skills, commands, MCP, hooks) into Codex artifacts (AGENTS.md, .codex/config.toml, .agents/skills, .codex/hooks.json). Supports multi-repo discovery and Cursor chat-history indexing.",
+  "version": "0.4.0",
+  "description": "Migrate Cursor configuration (rules, skills, commands, MCP, hooks) into Codex artifacts (AGENTS.md, .codex/config.toml, .agents/skills, .codex/hooks.json). Supports machine-wide multi-repo discovery and Cursor chat-history indexing.",
   "author": {
     "name": "cursor-to-codex contributors"
   },

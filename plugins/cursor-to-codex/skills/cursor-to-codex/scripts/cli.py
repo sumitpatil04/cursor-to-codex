@@ -42,8 +42,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--root", default=".", help="Project root for project scope (default: current dir).")
     p.add_argument("--scan-root", default=None,
                    help="Discover and migrate every Cursor-configured repo under this directory.")
-    p.add_argument("--max-depth", type=int, default=4,
-                   help="Max directory depth to search with --scan-root (default: 4).")
+    p.add_argument("--scan-machine", action="store_true",
+                   help="Discover and migrate EVERY Cursor-configured repo under your home "
+                        "directory (machine-wide). Preview first with --scan-only / --dry-run.")
+    p.add_argument("--max-depth", type=int, default=None,
+                   help="Max directory depth to search (default: 4 for --scan-root, "
+                        "6 for --scan-machine).")
     p.add_argument("--with-history", action="store_true",
                    help="Index Cursor chat transcripts to .codex/cursor-history-index.md for "
                         "the agent to distill (opt-in; project scope only).")
@@ -65,8 +69,19 @@ def resolve_scopes(args: argparse.Namespace) -> list[paths.Scope]:
             raise SystemExit("error: --source and --target must be provided together.")
         return [paths.custom_scope(Path(args.source), Path(args.target))]
     chosen: list[paths.Scope] = []
-    if args.scan_root:
-        for repo in discovery.find_project_roots(Path(args.scan_root), args.max_depth):
+    if args.scan_machine or args.scan_root:
+        if args.scan_machine:
+            scan_dir = Path.home()
+            extra_skip = discovery.MACHINE_SKIP_DIRS
+            depth = args.max_depth if args.max_depth is not None else 5
+        else:
+            scan_dir = Path(args.scan_root)
+            extra_skip = frozenset()
+            depth = args.max_depth if args.max_depth is not None else 4
+        home = Path.home().resolve()
+        for repo in discovery.find_project_roots(scan_dir, depth, extra_skip=extra_skip):
+            if repo == home:
+                continue  # the ~ Cursor config is the global scope, handled below
             chosen.append(paths.project_scope(repo))
         if args.scope in ("global", "both"):
             chosen.append(paths.global_scope(Path.home()))
@@ -159,16 +174,17 @@ def main(argv: list[str] | None = None) -> int:
     cursor_home = Path(args.cursor_home) if args.cursor_home else Path.home() / ".cursor"
 
     if args.scan_only:
-        if args.scan_root:
+        if args.scan_machine or args.scan_root:
+            where = "your home directory" if args.scan_machine else str(Path(args.scan_root).resolve())
             print(f"Discovered {sum(1 for s in scopes if s.name == 'project')} "
-                  f"Cursor-configured repo(s) under {Path(args.scan_root).resolve()}.")
+                  f"Cursor-configured repo(s) under {where}.")
         for scope in scopes:
             scan(scope, cursor_home)
         return 0
 
     user_codex_dir = Path(args.user_codex_dir) if args.user_codex_dir else Path.home() / ".codex"
     # Track MCP servers across repos only when migrating many at once.
-    registry = McpRegistry() if args.scan_root else None
+    registry = McpRegistry() if (args.scan_machine or args.scan_root) else None
     report = Report()
     for scope in scopes:
         ctx = MigrationContext(

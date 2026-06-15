@@ -61,13 +61,26 @@ scope (`./`) and the global scope (`~/`) when each has Cursor config:
 
 ### Multiple repositories
 
-Use `--scan-root <dir>` to discover and migrate **every** Cursor-configured repo
-beneath a directory in one pass (bounded by `--max-depth`, default 4; build/VCS
-folders are skipped). During a `--scan-root` run, MCP servers defined in more
-than one repo are flagged: identical definitions across repos are reported as
-candidates to hoist into the global `~/.codex/config.toml`; divergent
-definitions are flagged for review. This dedup is **report-only** — it never
-mutates the global config automatically.
+Two ways to migrate more than the current repo:
+
+- `--scan-root <dir>` — discover and migrate **every** Cursor-configured repo
+  beneath a directory (bounded by `--max-depth`, default 4).
+- `--scan-machine` — discover and migrate **every** Cursor repo anywhere under
+  the user's home directory (machine-wide; default depth 5, heavy non-code dirs
+  like `Library`/`Applications` skipped). The home dir's own `~/.cursor` is left
+  to the global scope, not migrated as a project.
+
+Both modes are filesystem scans (a directory qualifies when it contains
+`.cursor/` or `.cursorrules`); they do **not** rely on Cursor's
+`~/.cursor/projects/` registry, whose folder names cannot be reliably decoded
+back to real paths. Because machine-wide migration **writes** into every repo it
+finds, always **preview first**: run `--scan-machine --scan-only` (just lists
+repos), then `--scan-machine --dry-run`, then the real run.
+
+During any multi-repo run, MCP servers defined in more than one repo are
+flagged: identical definitions are reported as candidates to hoist into the
+global `~/.codex/config.toml`; divergent definitions are flagged for review.
+This dedup is **report-only** — it never mutates the global config automatically.
 
 Slash-command **router** rules (those that only do "when the user's message
 starts with `/x`, read the skill file …") are skipped — Codex skills self-route
@@ -109,13 +122,18 @@ Migrate every repo under a directory, and optionally index chat history:
 # Discover + migrate all Cursor-configured repos under ~/code
 python3 scripts/cursor-to-codex.py --scan-root ~/code
 
+# Machine-wide: preview every Cursor repo on the machine, then migrate
+python3 scripts/cursor-to-codex.py --scan-machine --scan-only
+python3 scripts/cursor-to-codex.py --scan-machine --dry-run
+python3 scripts/cursor-to-codex.py --scan-machine
+
 # Also index Cursor chat transcripts for distillation (project scope)
 python3 scripts/cursor-to-codex.py --with-history
 ```
 
 Useful flags: `--scope project|global|both` (default `both`), `--root <dir>`
-(project root), `--scan-root <dir>` (+ `--max-depth N`) for multi-repo,
-`--with-history` to index chat transcripts, and the advanced
+(project root), `--scan-root <dir>` / `--scan-machine` (+ `--max-depth N`) for
+multi-repo, `--with-history` to index chat transcripts, and the advanced
 `--source <.cursor> --target <.codex>` pair.
 
 ## Report contract
