@@ -63,6 +63,14 @@ directory and ask in plain language — the skill triggers automatically:
 
 - **"Migrate my Cursor configuration to Codex."**
 - **"Preview the Cursor → Codex migration for this repo."** (dry run, writes nothing)
+- **"Migrate every Cursor repo under `~/code` to Codex."** (multi-repo via `--scan-root`)
+- **"Migrate this repo and index my Cursor chat history."** (`--with-history`)
+
+For multiple repos, the migrator also flags MCP servers defined in more than one
+repo (identical definitions are dedup candidates for the global config; divergent
+ones are flagged for review). With chat-history indexing it writes a deterministic
+`.codex/cursor-history-index.md` for the agent to distill into `AGENTS.md` — the
+tool never summarizes transcripts itself and never modifies them.
 
 Codex performs the migration and prints a per-scope status table
 (`Added` / `Check before using` / `Not Added`) plus any
@@ -93,7 +101,7 @@ cursor-to-codex/
       scripts/
         cursor-to-codex.py                  # entry shim
         cli.py                              # argparse + orchestration
-        migrate/{instructions,rules,skills,commands,mcp,hooks,notices,trust}.py
+        migrate/{instructions,rules,skills,commands,mcp,hooks,notices,trust,discovery,history}.py
         utils/{frontmatter,toml_writer,paths,report,validate,envfile}.py
   tests/test_cursor_to_codex.py
 ```

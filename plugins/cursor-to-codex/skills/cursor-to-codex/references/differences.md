@@ -129,6 +129,37 @@ is never overwritten). The real value is never written to disk by the tool. Past
 it into `~/.codex/.env` and ensure it is exported into Codex's process
 environment (`bearer_token_env_var` / `env_vars` are read from the environment).
 
+## Multiple repositories (`--scan-root`)
+
+`--scan-root <dir>` discovers every directory beneath `<dir>` (bounded by
+`--max-depth`, default 4) that contains a `.cursor/` directory or `.cursorrules`
+file, and migrates each as its own project scope. Dependency/VCS/build folders
+(`node_modules`, `.git`, `dist`, …) and hidden directories are not traversed.
+
+During a multi-repo run the migrator records every source MCP server and, after
+all repos are processed, reports duplicates:
+
+| Situation | Status | Notes |
+| --- | --- | --- |
+| Same server name + identical definition in >=2 repos | manual note | Candidate to hoist into the global `~/.codex/config.toml` and drop per-repo copies. Report-only; the global config is never auto-edited. |
+| Same server name defined differently across repos | manual note | Flagged for review so you pick the correct definition. |
+
+## Conversation history (`--with-history`)
+
+Cursor stores per-workspace agent transcripts at
+`~/.cursor/projects/<encoded-path>/agent-transcripts/<uuid>/<uuid>.jsonl`, where
+`<encoded-path>` is the workspace's absolute path with the leading `/` removed
+and each `/` replaced by `-` (e.g. `/Users/me/app` -> `Users-me-app`). The
+forward encoding is unambiguous, so the migrator maps the repo being migrated to
+its transcript folder directly.
+
+| Cursor source | Codex target | Status | Notes |
+| --- | --- | --- | --- |
+| `agent-transcripts/*/*.jsonl` (project scope, opt-in) | `.codex/cursor-history-index.md` | `Added` | Deterministic index (newest first, size + first-prompt snippet). The CLI does **not** summarize — it hands off to the agent, which distills durable knowledge into `AGENTS.md` / memory and then deletes the index. Raw transcripts are never modified. |
+
+This step is **opt-in** (`--with-history`) because transcripts can be large and
+personal, and it is project-scope only (global has no single transcript folder).
+
 ## Settings & ignore files
 
 Cursor is a VS Code fork, so most of its "settings" configure the *editor*, not

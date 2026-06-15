@@ -15,7 +15,10 @@ sys.path.insert(0, str(SCRIPTS))
 
 import cli  # noqa: E402
 from migrate import (  # noqa: E402
+    McpRegistry,
     MigrationContext,
+    discovery,
+    history,
     hooks,
     instructions,
     mcp,
@@ -412,6 +415,144 @@ class SizeGuard(unittest.TestCase):
         self.assertNotIn("project_doc_max_bytes", " ".join(ctx.report.manual_fixes))
 
 
+class Discovery(unittest.TestCase):
+    def setUp(self) -> None:
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_finds_repos_and_skips_noise(self) -> None:
+        _write(self.root / "a" / ".cursorrules", "x\n")
+        _write(self.root / "b" / ".cursor" / "rules" / "r.mdc", "---\n---\nbody\n")
+        _write(self.root / "b" / "node_modules" / "pkg" / ".cursorrules", "noise\n")
+        _write(self.root / ".hidden" / ".cursorrules", "noise\n")
+        roots = discovery.find_project_roots(self.root)
+        self.assertIn((self.root / "a").resolve(), roots)
+        self.assertIn((self.root / "b").resolve(), roots)
+        self.assertNotIn((self.root / "b" / "node_modules" / "pkg").resolve(), roots)
+        self.assertNotIn((self.root / ".hidden").resolve(), roots)
+
+    def test_respects_max_depth(self) -> None:
+        _write(self.root / "x" / "y" / "z" / ".cursorrules", "deep\n")
+        self.assertEqual(discovery.find_project_roots(self.root, max_depth=2), [])
+        self.assertIn(
+            (self.root / "x" / "y" / "z").resolve(),
+            discovery.find_project_roots(self.root, max_depth=3),
+        )
+
+
+class HistoryIndex(unittest.TestCase):
+    def setUp(self) -> None:
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.cursor_home = Path(self.home.name) / ".cursor"
+        self.report = Report()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+        self.home.cleanup()
+
+    def _seed_transcript(self, uuid: str, prompt: str) -> None:
+        enc = history.encode_project_dir(self.root)
+        path = self.cursor_home / "projects" / enc / "agent-transcripts" / uuid / f"{uuid}.jsonl"
+        line = json.dumps({"role": "user", "message": {
+            "content": [{"type": "text", "text": prompt}]}})
+        _write(path, line + "\n")
+
+    def _ctx(self, with_history: bool = True) -> MigrationContext:
+        return MigrationContext(
+            paths.project_scope(self.root), self.report,
+            cursor_home=self.cursor_home, with_history=with_history,
+        )
+
+    def test_encode_matches_cursor_scheme(self) -> None:
+        self.assertEqual(
+            history.encode_project_dir(Path("/Users/me/code/app")),
+            "Users-me-code-app",
+        )
+
+    def test_locate_and_index(self) -> None:
+        self._seed_transcript("11111111-1111-1111-1111-111111111111", "Fix the login bug")
+        found = history.locate_transcripts(self.root, self.cursor_home)
+        self.assertEqual(len(found), 1)
+        history.run(self._ctx())
+        index = (self.root / ".codex" / history.INDEX_NAME).read_text()
+        self.assertIn("Fix the login bug", index)
+        self.assertIn("How to distill", index)
+        statuses = {r.item_type: r.status for r in self.report.rows}
+        self.assertEqual(statuses["History"], "Added")
+
+    def test_skips_wrapper_prompt_text(self) -> None:
+        uuid = "22222222-2222-2222-2222-222222222222"
+        enc = history.encode_project_dir(self.root)
+        path = self.cursor_home / "projects" / enc / "agent-transcripts" / uuid / f"{uuid}.jsonl"
+        line = json.dumps({"role": "user", "message": {"content": [
+            {"type": "text", "text": "<system_reminder>noise</system_reminder>"},
+            {"type": "text", "text": "Real question here"},
+        ]}})
+        _write(path, line + "\n")
+        self.assertEqual(history._first_user_snippet(path), "Real question here")
+
+    def test_idempotent(self) -> None:
+        self._seed_transcript("33333333-3333-3333-3333-333333333333", "Hello")
+        history.run(self._ctx())
+        before = (self.root / ".codex" / history.INDEX_NAME).read_bytes()
+        history.run(self._ctx())
+        after = (self.root / ".codex" / history.INDEX_NAME).read_bytes()
+        self.assertEqual(before, after)
+
+    def test_noop_without_flag(self) -> None:
+        self._seed_transcript("44444444-4444-4444-4444-444444444444", "Hi")
+        history.run(self._ctx(with_history=False))
+        self.assertFalse((self.root / ".codex" / history.INDEX_NAME).exists())
+
+
+class McpDedup(unittest.TestCase):
+    def setUp(self) -> None:
+        import tempfile
+        self.tmp1 = tempfile.TemporaryDirectory()
+        self.tmp2 = tempfile.TemporaryDirectory()
+        self.root1 = Path(self.tmp1.name)
+        self.root2 = Path(self.tmp2.name)
+
+    def tearDown(self) -> None:
+        self.tmp1.cleanup()
+        self.tmp2.cleanup()
+
+    def _run_both(self, cfg1: dict, cfg2: dict) -> McpRegistry:
+        registry = McpRegistry()
+        for root, cfg in ((self.root1, cfg1), (self.root2, cfg2)):
+            _write(root / ".cursor" / "mcp.json", json.dumps({"mcpServers": cfg}))
+            ctx = MigrationContext(paths.project_scope(root), Report(), mcp_registry=registry)
+            mcp.run(ctx)
+        return registry
+
+    def test_identical_server_flagged(self) -> None:
+        server = {"command": "npx", "args": ["-y", "shared"]}
+        reg = self._run_both({"shared": server}, {"shared": dict(server)})
+        self.assertEqual(reg.identical_duplicates(), [("shared", 2)])
+        self.assertEqual(reg.divergent(), [])
+
+    def test_divergent_server_flagged(self) -> None:
+        reg = self._run_both(
+            {"x": {"command": "npx", "args": ["a"]}},
+            {"x": {"command": "npx", "args": ["b"]}},
+        )
+        self.assertEqual(reg.identical_duplicates(), [])
+        self.assertEqual(reg.divergent(), [("x", 2)])
+
+    def test_no_registry_is_noop(self) -> None:
+        _write(self.root1 / ".cursor" / "mcp.json",
+               json.dumps({"mcpServers": {"x": {"command": "npx"}}}))
+        ctx = MigrationContext(paths.project_scope(self.root1), Report(), mcp_registry=None)
+        mcp.run(ctx)  # must not raise
+
+
 class EndToEnd(unittest.TestCase):
     def setUp(self) -> None:
         import tempfile
@@ -474,6 +615,58 @@ class EndToEnd(unittest.TestCase):
         self.assertFalse((self.root / ".codex").exists())
         self.assertFalse((self.root / ".agents").exists())
         self.assertFalse((self.user_codex / "config.toml").exists())
+
+
+class ScanRootEndToEnd(unittest.TestCase):
+    def setUp(self) -> None:
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = tempfile.TemporaryDirectory()
+        self.workspace = Path(self.tmp.name)
+        self.user_codex = Path(self.home.name) / ".codex"
+        # Two repos, each defining the SAME MCP server -> dedup candidate.
+        server = json.dumps({"mcpServers": {"shared": {"command": "npx", "args": ["s"]}}})
+        for name in ("repo-a", "repo-b"):
+            _write(self.workspace / name / ".cursorrules", f"{name} rules\n")
+            _write(self.workspace / name / ".cursor" / "mcp.json", server)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+        self.home.cleanup()
+
+    def _run(self, *extra: str) -> int:
+        return cli.main([
+            "--scan-root", str(self.workspace), "--scope", "project",
+            "--user-codex-dir", str(self.user_codex), *extra,
+        ])
+
+    def test_migrates_all_repos(self) -> None:
+        self._run()
+        self.assertTrue((self.workspace / "repo-a" / "AGENTS.md").is_file())
+        self.assertTrue((self.workspace / "repo-b" / "AGENTS.md").is_file())
+        cfg = tomllib.loads((self.user_codex / "config.toml").read_text())
+        self.assertIn(str((self.workspace / "repo-a").resolve()), cfg["projects"])
+        self.assertIn(str((self.workspace / "repo-b").resolve()), cfg["projects"])
+
+    def test_reports_mcp_dedup_candidate(self) -> None:
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self._run()
+        out = buf.getvalue()
+        self.assertIn("shared", out)
+        self.assertIn("identically across 2 repos", out)
+
+    def test_scan_only_lists_repos(self) -> None:
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self._run("--scan-only")
+        out = buf.getvalue()
+        self.assertIn("Discovered 2", out)
+        self.assertFalse((self.workspace / "repo-a" / "AGENTS.md").exists())
 
 
 if __name__ == "__main__":

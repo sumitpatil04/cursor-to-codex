@@ -11,7 +11,20 @@ import argparse
 import sys
 from pathlib import Path
 
-from migrate import MigrationContext, commands, hooks, instructions, mcp, notices, rules, skills, trust
+from migrate import (
+    McpRegistry,
+    MigrationContext,
+    commands,
+    discovery,
+    history,
+    hooks,
+    instructions,
+    mcp,
+    notices,
+    rules,
+    skills,
+    trust,
+)
 from utils import paths
 from utils.report import Report
 from utils.validate import validate_scope
@@ -27,6 +40,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--scope", choices=["project", "global", "both"], default="both",
                    help="Which scope(s) to migrate when --source/--target are not given (default: both).")
     p.add_argument("--root", default=".", help="Project root for project scope (default: current dir).")
+    p.add_argument("--scan-root", default=None,
+                   help="Discover and migrate every Cursor-configured repo under this directory.")
+    p.add_argument("--max-depth", type=int, default=4,
+                   help="Max directory depth to search with --scan-root (default: 4).")
+    p.add_argument("--with-history", action="store_true",
+                   help="Index Cursor chat transcripts to .codex/cursor-history-index.md for "
+                        "the agent to distill (opt-in; project scope only).")
+    p.add_argument("--cursor-home", default=None,
+                   help="Advanced/testing: override the ~/.cursor dir used for transcript discovery.")
     p.add_argument("--scan-only", action="store_true", help="List migratable Cursor sources; write nothing.")
     p.add_argument("--dry-run", action="store_true", help="Show what would change; write nothing.")
     p.add_argument("--validate-target", action="store_true",
@@ -43,6 +65,12 @@ def resolve_scopes(args: argparse.Namespace) -> list[paths.Scope]:
             raise SystemExit("error: --source and --target must be provided together.")
         return [paths.custom_scope(Path(args.source), Path(args.target))]
     chosen: list[paths.Scope] = []
+    if args.scan_root:
+        for repo in discovery.find_project_roots(Path(args.scan_root), args.max_depth):
+            chosen.append(paths.project_scope(repo))
+        if args.scope in ("global", "both"):
+            chosen.append(paths.global_scope(Path.home()))
+        return [s for s in chosen if s.has_source()]
     if args.scope in ("project", "both"):
         chosen.append(paths.project_scope(Path(args.root)))
     if args.scope in ("global", "both"):
@@ -60,10 +88,11 @@ def migrate_scope(ctx: MigrationContext) -> None:
     hooks.run(ctx)
     notices.run(ctx)
     trust.run(ctx)
+    history.run(ctx)
 
 
-def scan(scope: paths.Scope) -> None:
-    ctx = MigrationContext(scope, Report(), dry_run=True)
+def scan(scope: paths.Scope, cursor_home: Path) -> None:
+    ctx = MigrationContext(scope, Report(), dry_run=True, cursor_home=cursor_home)
     rs = rules.collect(ctx)
     cd = scope.cursor_dir
     print(f"\n[{scope.name}] source: {cd}")
@@ -80,6 +109,9 @@ def scan(scope: paths.Scope) -> None:
     print(f"  .cursorignore:     {'yes (report-only)' if scope.cursorignore.is_file() else 'no'}")
     print(f"  .cursorindexingignore: {'yes (report-only)' if scope.cursorindexingignore.is_file() else 'no'}")
     print(f"  environment.json:  {'yes (report-only)' if scope.environment_json.is_file() else 'no'}")
+    if scope.name in ("project", "custom"):
+        n_hist = len(history.locate_transcripts(scope.base_dir, cursor_home))
+        print(f"  chat transcripts:  {n_hist} (use --with-history to index)")
     if scope.name == "project":
         print(f"  trust (project):   {scope.base_dir.resolve()}")
 
@@ -90,6 +122,20 @@ def _count_files(directory: Path, pattern: str) -> int:
 
 def _count_dirs(directory: Path, marker: str) -> int:
     return len(list(directory.glob(f"*/{marker}"))) if directory.is_dir() else 0
+
+
+def _report_mcp_dedup(report: Report, registry: McpRegistry) -> None:
+    for name, count in registry.identical_duplicates():
+        report.manual(
+            f"MCP server '{name}' is defined identically across {count} repos - "
+            "consider moving it to ~/.codex/config.toml (global scope) and removing "
+            "the per-repo copies."
+        )
+    for name, count in registry.divergent():
+        report.manual(
+            f"MCP server '{name}' is defined {count} different ways across repos - "
+            "review which definition is correct before relying on it."
+        )
 
 
 def print_summary(report: Report, scopes: list[paths.Scope], args: argparse.Namespace) -> None:
@@ -110,18 +156,31 @@ def main(argv: list[str] | None = None) -> int:
         print("No Cursor configuration found for the selected scope(s). Nothing to do.")
         return 0
 
+    cursor_home = Path(args.cursor_home) if args.cursor_home else Path.home() / ".cursor"
+
     if args.scan_only:
+        if args.scan_root:
+            print(f"Discovered {sum(1 for s in scopes if s.name == 'project')} "
+                  f"Cursor-configured repo(s) under {Path(args.scan_root).resolve()}.")
         for scope in scopes:
-            scan(scope)
+            scan(scope, cursor_home)
         return 0
 
     user_codex_dir = Path(args.user_codex_dir) if args.user_codex_dir else Path.home() / ".codex"
+    # Track MCP servers across repos only when migrating many at once.
+    registry = McpRegistry() if args.scan_root else None
     report = Report()
     for scope in scopes:
-        ctx = MigrationContext(scope, report, dry_run=args.dry_run, user_codex_dir=user_codex_dir)
+        ctx = MigrationContext(
+            scope, report, dry_run=args.dry_run, user_codex_dir=user_codex_dir,
+            cursor_home=cursor_home, with_history=args.with_history, mcp_registry=registry,
+        )
         migrate_scope(ctx)
         if not args.dry_run and report.scope_rows(scope.name):
             ctx.write_text(scope.report_path, report.render_report_text([scope.name]))
+
+    if registry is not None:
+        _report_mcp_dedup(report, registry)
 
     print_summary(report, scopes, args)
 

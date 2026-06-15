@@ -50,6 +50,24 @@ scope (`./`) and the global scope (`~/`) when each has Cursor config:
    in `~/.codex/config.toml` (`trust_level = "trusted"`). Codex ignores a repo's
    `.codex/config.toml`, hooks, and rules until it is trusted. Entries accumulate
    across repos; manual trust entries outside the managed region are preserved.
+9. **History** (opt-in, `--with-history`, project scope only) — locate this
+   repo's Cursor chat transcripts under
+   `~/.cursor/projects/<encoded-path>/agent-transcripts/` and write a
+   deterministic index to `.codex/cursor-history-index.md` (newest first, with a
+   first-prompt snippet). The CLI does **not** summarize (it has no LLM) — after
+   the run, open the listed transcripts, distill durable project knowledge into
+   `AGENTS.md` (or Codex memory) per the "How to distill" block, then delete the
+   index. Raw transcripts are never modified.
+
+### Multiple repositories
+
+Use `--scan-root <dir>` to discover and migrate **every** Cursor-configured repo
+beneath a directory in one pass (bounded by `--max-depth`, default 4; build/VCS
+folders are skipped). During a `--scan-root` run, MCP servers defined in more
+than one repo are flagged: identical definitions across repos are reported as
+candidates to hoist into the global `~/.codex/config.toml`; divergent
+definitions are flagged for review. This dedup is **report-only** — it never
+mutates the global config automatically.
 
 Slash-command **router** rules (those that only do "when the user's message
 starts with `/x`, read the skill file …") are skipped — Codex skills self-route
@@ -85,8 +103,20 @@ python3 scripts/cursor-to-codex.py        # idempotent: no-op if nothing changed
 python3 scripts/cursor-to-codex.py --validate-target
 ```
 
+Migrate every repo under a directory, and optionally index chat history:
+
+```bash
+# Discover + migrate all Cursor-configured repos under ~/code
+python3 scripts/cursor-to-codex.py --scan-root ~/code
+
+# Also index Cursor chat transcripts for distillation (project scope)
+python3 scripts/cursor-to-codex.py --with-history
+```
+
 Useful flags: `--scope project|global|both` (default `both`), `--root <dir>`
-(project root), and the advanced `--source <.cursor> --target <.codex>` pair.
+(project root), `--scan-root <dir>` (+ `--max-depth N`) for multi-repo,
+`--with-history` to index chat transcripts, and the advanced
+`--source <.cursor> --target <.codex>` pair.
 
 ## Report contract
 
@@ -106,6 +136,8 @@ After a run, present the per-scope status table exactly as the CLI prints it:
   rules); re-create manually if needed.
 - Relocated secrets appear as `Check before using` `Secret` rows; paste the real
   value into `~/.codex/.env` and ensure it is exported into Codex's environment.
+- With `--with-history`, a `History` row reports the indexed transcript count;
+  cross-repo MCP dedup candidates (from `--scan-root`) appear as manual notes.
 
 The same content is written to `.codex/cursor-to-codex-report.txt`.
 
@@ -113,5 +145,7 @@ The same content is written to `.codex/cursor-to-codex-report.txt`.
 
 1. Resolve every `Check before using` row using `references/differences.md`.
 2. Review and trust hooks with `/hooks` (hooks are enabled by default in Codex).
-3. Restart Codex so it picks up new skills, config, and hooks.
-4. Once verified, you may retire `.cursor/` (this tool never deletes it).
+3. If you ran `--with-history`, distill `.codex/cursor-history-index.md` into
+   `AGENTS.md` / memory, then delete the index.
+4. Restart Codex so it picks up new skills, config, and hooks.
+5. Once verified, you may retire `.cursor/` (this tool never deletes it).

@@ -52,6 +52,7 @@ def run(ctx: MigrationContext) -> None:
         cfg = servers[name]
         if not isinstance(cfg, dict):
             continue
+        _record_for_dedup(ctx, name, cfg)
         if name in existing:
             ctx.report.add(ctx.scope.name, CHECK, "MCP", name,
                            "Already present in config.toml outside managed block; left untouched.")
@@ -67,6 +68,14 @@ def run(ctx: MigrationContext) -> None:
         ctx.write_managed(ctx.scope.config_toml, "\n\n".join(blocks))
     if secrets:
         _relocate_secrets(ctx, sorted(secrets))
+
+
+def _record_for_dedup(ctx: MigrationContext, name: str, cfg: dict[str, Any]) -> None:
+    """Record a source server definition for cross-repo dedup reporting."""
+    if ctx.mcp_registry is None:
+        return
+    signature = json.dumps(cfg, sort_keys=True, default=str)
+    ctx.mcp_registry.record(name, signature, str(ctx.scope.base_dir.resolve()))
 
 
 def _relocate_secrets(ctx: MigrationContext, keys: list[str]) -> None:
